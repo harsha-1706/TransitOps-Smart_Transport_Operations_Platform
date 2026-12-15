@@ -124,10 +124,4 @@ Version-controlled SQL migrations live in [`supabase/migrations/`](supabase/migr
 
 ## Screenshots
 
-![Login page](<img width="1920" height="1080" alt="Login" src="https://github.com/user-attachments/assets/8ba7dc70-3a24-44ba-93fc-9fa6b52f7852" />)
 
-![Dashboard page](<img width="1920" height="1080" alt="Dashboard" src="https://github.com/user-attachments/assets/348a7eac-ed07-4dfc-8793-af1c4cd0bc77" />)
-
-![Vehicle Registry](<img width="1920" height="1080" alt="Vehicle_Registry" src="https://github.com/user-attachments/assets/a872049f-5ef3-414d-8a53-f5dd3fd90eb2" />)
-
-![Drivers Profile](<img width="1920" height="1080" alt="Drivers_profiles" src="https://github.com/user-attachments/assets/df8d0184-910a-42c5-80a7-5951467585c8" />)
