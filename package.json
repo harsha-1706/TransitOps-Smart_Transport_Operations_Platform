@@ -1,0 +1,17 @@
+{
+  "name": "transitops-smart-transport-platform",
+  "version": "2.0.0",
+  "description": "TransitOps – Full-stack Smart Transport Operations Platform powered by Supabase, Leaflet, Chart.js, and Vercel.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "dev": "node scripts/build.mjs && node scripts/dev-server.mjs",
+    "test:db": "node tests/verify_supabase_e2e.mjs",
+    "test:functions": "node tests/verify_edge_functions.mjs",
+    "test:ui": "node tests/verify_frontend_smoke.mjs"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

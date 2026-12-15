@@ -1,0 +1,15 @@
+node_modules/
+dist/
+.env
+.env.local
+.env.*.local
+js/env.js
+supabase/.temp/
+.vercel/
+*.log
+.DS_Store
+Thumbs.db
+
+.vercel
+.env*
+!.env.example
