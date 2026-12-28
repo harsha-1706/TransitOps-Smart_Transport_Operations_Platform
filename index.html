@@ -71,6 +71,10 @@
       <!-- Recovery New Password Form (shown when arriving from email recovery link) -->
       <form id="recoveryForm" class="auth-form hidden">
         <div class="notice">Enter a new password for your TransitOps account.</div>
+        <div class="field" id="recoveryTokenField">
+          <label for="recoveryToken">Reset Token</label>
+          <input id="recoveryToken" name="token" type="text" required placeholder="Paste reset token from link" autocomplete="one-time-code">
+        </div>
         <div class="field">
           <label for="recoveryPassword">New Password</label>
           <input id="recoveryPassword" name="password" type="password" required minlength="8" placeholder="Minimum 8 characters" autocomplete="new-password">
@@ -86,7 +90,7 @@
       <div id="authError" class="error" role="alert"></div>
 
       <div class="auth-footer muted">
-        Secured with Supabase Auth &amp; PostgreSQL Row Level Security
+        Secured with Express RBAC &amp; Neon PostgreSQL
       </div>
     </div>
   </section>
@@ -152,7 +156,6 @@
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <!-- Libraries -->
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.6/dist/chart.umd.min.js"></script>
   <script src="./js/env.js"></script>

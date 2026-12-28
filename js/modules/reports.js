@@ -1,4 +1,4 @@
-import { getSupabase } from '../supabaseClient.js';
+import { api, buildQueryString } from '../apiClient.js';
 import { renderDoughnutChart, renderHorizontalBarChart, renderMonthlyFinancialChart } from '../charts.js';
 import { badge, downloadCSV, downloadExcelXml, esc, money, notify, num, todayISO } from '../utils.js';
 
@@ -13,28 +13,22 @@ let endDate = todayISO();
 let selectedVehicleId = '';
 
 export async function renderReports(ctx) {
-  const sb = getSupabase();
+  const analyticsQs = buildQueryString({
+    start_date: startDate,
+    end_date: endDate,
+    vehicle_id: selectedVehicleId,
+  });
 
-  const [vehRes, dashRes, repRes] = await Promise.all([
-    sb.from('vehicles').select('id, registration_number, model').order('registration_number'),
-    sb.rpc('get_dashboard_summary'),
-    sb.rpc('get_analytics_report', {
-      p_start_date: startDate || null,
-      p_end_date: endDate || null,
-      p_vehicle_id: selectedVehicleId || null,
-    }),
+  const [vehiclesList, dash, report] = await Promise.all([
+    api.get('/vehicles'),
+    api.get('/dashboard/summary'),
+    api.get(`/reports/analytics${analyticsQs}`),
   ]);
 
-  if (vehRes.error) throw vehRes.error;
-  if (repRes.error) throw repRes.error;
-
-  const vehiclesList = vehRes.data || [];
-  const dash = dashRes.data || {};
-  const report = repRes.data || {};
-  const s = report.summary || {};
-  const perVehicle = report.vehicles || [];
-  const monthly = report.monthly || [];
-  const drivers = report.drivers || [];
+  const s = report?.summary || {};
+  const perVehicle = report?.vehicles || [];
+  const monthly = report?.monthly || [];
+  const drivers = report?.drivers || [];
 
   const avgRoi =
     perVehicle.length > 0

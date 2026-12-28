@@ -1,4 +1,4 @@
-import { getSupabase } from '../supabaseClient.js';
+import { api } from '../apiClient.js';
 import { PERMS } from '../permissions.js';
 import { fetchEstimatedRoute, findExactHub, geocodeLocation } from '../geo.js';
 import { createFleetMap, destroyMap } from '../map.js';
@@ -23,24 +23,14 @@ let selectedSourceCoords = findExactHub('Hyderabad');
 let selectedDestCoords = findExactHub('Vijayawada');
 
 export async function renderTrips(ctx) {
-  const sb = getSupabase();
   const canManage = PERMS.manageTrips(ctx.role);
 
-  const [vehiclesRes, driversRes, tripsRes, locsRes] = await Promise.all([
-    sb.from('vehicles').select('*').order('registration_number'),
-    sb.from('drivers').select('*').order('full_name'),
-    sb.from('trips').select('*, vehicle:vehicles(registration_number, model, capacity_kg), driver:drivers(full_name, license_number)').order('created_at', { ascending: false }).limit(80),
-    sb.from('vehicle_locations').select('*').order('recorded_at', { ascending: false }).limit(120),
+  const [vehicles, drivers, trips, locations] = await Promise.all([
+    api.get('/vehicles'),
+    api.get('/drivers'),
+    api.get('/trips?limit=80'),
+    api.get('/locations?limit=120'),
   ]);
-
-  if (vehiclesRes.error) throw vehiclesRes.error;
-  if (driversRes.error) throw driversRes.error;
-  if (tripsRes.error) throw tripsRes.error;
-
-  const vehicles = vehiclesRes.data || [];
-  const drivers = driversRes.data || [];
-  const trips = tripsRes.data || [];
-  const locations = locsRes.data || [];
 
   const eligibleVehicles = vehicles.filter((v) => v.status === 'Available' && v.is_active);
   const eligibleDrivers = drivers.filter((d) => d.status === 'Available' && d.is_active && !isExpired(d.license_expiry));
@@ -193,15 +183,13 @@ export async function renderTrips(ctx) {
       setBusyButton(btn, true, 'Completing...');
       try {
         const fd = Object.fromEntries(new FormData(e.target).entries());
-        const { error } = await sb.rpc('complete_trip', {
-          p_trip_id: trip.id,
-          p_end_odometer_km: Number(fd.end_odometer_km),
-          p_actual_distance_km: Number(fd.actual_distance_km),
-          p_fuel_consumed_l: Number(fd.fuel_consumed_l || 0),
-          p_revenue: Number(fd.revenue || 0),
-          p_notes: fd.notes.trim() || null,
+        await api.post(`/trips/${trip.id}/complete`, {
+          end_odometer_km: Number(fd.end_odometer_km),
+          actual_distance_km: Number(fd.actual_distance_km),
+          fuel_consumed_l: Number(fd.fuel_consumed_l || 0),
+          revenue: Number(fd.revenue || 0),
+          notes: fd.notes.trim() || null,
         });
-        if (error) throw error;
         notify(`Trip ${trip.trip_code} completed. Vehicle and driver are now Available.`);
         closeModal();
         ctx.reload();
@@ -239,10 +227,13 @@ export async function renderTrips(ctx) {
       b.onclick = async () => {
         const t = trips.find((x) => x.id === b.dataset.tripDispatch);
         if (!t) return;
-        const { error } = await sb.rpc('dispatch_draft_trip', { p_trip_id: t.id });
-        if (error) return notify(error.message, 'error');
-        notify(`${t.trip_code} dispatched! Vehicle & driver marked On Trip.`);
-        ctx.reload();
+        try {
+          await api.post(`/trips/${t.id}/dispatch`, {});
+          notify(`${t.trip_code} dispatched! Vehicle & driver marked On Trip.`);
+          ctx.reload();
+        } catch (err) {
+          notify(err.message || 'Could not dispatch trip.', 'error');
+        }
       };
     });
 
@@ -263,17 +254,20 @@ export async function renderTrips(ctx) {
         const lat = from && to ? from.lat + (to.lat - from.lat) * progress : 17.385;
         const lng = from && to ? from.lng + (to.lng - from.lng) * progress : 78.486;
         const speed = Math.round(48 + Math.random() * 24);
-        const { error } = await sb.rpc('record_simulated_location', {
-          p_vehicle_id: t.vehicle_id,
-          p_trip_id: t.id,
-          p_latitude: Number(lat.toFixed(6)),
-          p_longitude: Number(lng.toFixed(6)),
-          p_speed_kmh: speed,
-          p_label: `En-route ${t.source} -> ${t.destination} (Simulated)`,
-        });
-        if (error) return notify(error.message, 'error');
-        notify(`Recorded simulated GPS ping (${speed} km/h) for ${t.trip_code}.`);
-        ctx.reload();
+        try {
+          await api.post('/locations/simulate', {
+            vehicle_id: t.vehicle_id,
+            trip_id: t.id,
+            latitude: Number(lat.toFixed(6)),
+            longitude: Number(lng.toFixed(6)),
+            speed_kmh: speed,
+            location_label: `En-route ${t.source} -> ${t.destination} (Simulated)`,
+          });
+          notify(`Recorded simulated GPS ping (${speed} km/h) for ${t.trip_code}.`);
+          ctx.reload();
+        } catch (err) {
+          notify(err.message || 'Could not record GPS ping.', 'error');
+        }
       };
     });
 
@@ -288,10 +282,13 @@ export async function renderTrips(ctx) {
           danger: true,
         });
         if (!ok) return;
-        const { error } = await sb.rpc('cancel_trip', { p_trip_id: t.id, p_reason: 'Cancelled from Trip Dispatcher' });
-        if (error) return notify(error.message, 'error');
-        notify(`${t.trip_code} cancelled.`);
-        ctx.reload();
+        try {
+          await api.post(`/trips/${t.id}/cancel`, { reason: 'Cancelled from Trip Dispatcher' });
+          notify(`${t.trip_code} cancelled.`);
+          ctx.reload();
+        } catch (err) {
+          notify(err.message || 'Could not cancel trip.', 'error');
+        }
       };
     });
   };
@@ -441,23 +438,22 @@ export async function renderTrips(ctx) {
           const srcMatch = findExactHub(fd.source) || (await geocodeLocation(fd.source))[0] || selectedSourceCoords;
           const dstMatch = findExactHub(fd.destination) || (await geocodeLocation(fd.destination))[0] || selectedDestCoords;
 
-          const { data: createdTrip, error } = await sb.rpc('create_or_dispatch_trip', {
-            p_vehicle_id: fd.vehicle_id,
-            p_driver_id: fd.driver_id,
-            p_source: fd.source.trim(),
-            p_destination: fd.destination.trim(),
-            p_cargo_type: fd.cargo_type,
-            p_cargo_weight_kg: weight,
-            p_planned_distance_km: Number(fd.planned_distance_km),
-            p_scheduled_date: fd.scheduled_date,
-            p_dispatch_now: fd.dispatch_now === 'true',
-            p_revenue: Number(fd.revenue || 0),
-            p_source_lat: srcMatch?.lat ?? null,
-            p_source_lng: srcMatch?.lng ?? null,
-            p_dest_lat: dstMatch?.lat ?? null,
-            p_dest_lng: dstMatch?.lng ?? null,
+          const createdTrip = await api.post('/trips', {
+            vehicle_id: fd.vehicle_id,
+            driver_id: fd.driver_id,
+            source: fd.source.trim(),
+            destination: fd.destination.trim(),
+            cargo_type: fd.cargo_type,
+            cargo_weight_kg: weight,
+            planned_distance_km: Number(fd.planned_distance_km),
+            scheduled_date: fd.scheduled_date,
+            dispatch_now: fd.dispatch_now === 'true',
+            revenue: Number(fd.revenue || 0),
+            source_lat: srcMatch?.lat ?? null,
+            source_lng: srcMatch?.lng ?? null,
+            dest_lat: dstMatch?.lat ?? null,
+            dest_lng: dstMatch?.lng ?? null,
           });
-          if (error) throw error;
 
           notify(
             fd.dispatch_now === 'true'

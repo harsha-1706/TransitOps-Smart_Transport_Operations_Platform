@@ -1,30 +1,18 @@
-import { getSupabase } from '../supabaseClient.js';
+import { api } from '../apiClient.js';
 import { PERMS } from '../permissions.js';
 import { badge, confirmDialog, esc, formatDate, money, notify, num, setBusyButton, todayISO } from '../utils.js';
 
 let activeTab = 'fuel';
 
 export async function renderFinance(ctx) {
-  const sb = getSupabase();
   const canManage = PERMS.manageFinance(ctx.role);
 
-  const [vehRes, tripRes, fuelRes, expRes, maintRes] = await Promise.all([
-    sb.from('vehicles').select('id, registration_number, model, fuel_type, odometer_km').order('registration_number'),
-    sb.rpc('get_finance_trip_options'),
-    sb.from('fuel_records').select('*, vehicle:vehicles(registration_number)').order('fueled_at', { ascending: false }).limit(100),
-    sb.from('expense_records').select('*, vehicle:vehicles(registration_number)').order('expense_date', { ascending: false }).limit(100),
-    sb.from('maintenance_records').select('vehicle_id, cost, status').neq('status', 'Cancelled'),
-  ]);
-
-  if (vehRes.error) throw vehRes.error;
-  if (fuelRes.error) throw fuelRes.error;
-  if (expRes.error) throw expRes.error;
-
-  const vehicles = vehRes.data || [];
-  const trips = tripRes.data || [];
-  const fuels = fuelRes.data || [];
-  const expenses = expRes.data || [];
-  const maints = maintRes.data || [];
+  const overview = await api.get('/finance/overview');
+  const vehicles = overview?.vehicles || [];
+  const trips = overview?.trips || [];
+  const fuels = overview?.fuels || [];
+  const expenses = overview?.expenses || [];
+  const maints = overview?.maintenance || [];
 
   const totalFuel = fuels.reduce((a, f) => a + Number(f.total_cost || 0), 0);
   const totalLitres = fuels.reduce((a, f) => a + Number(f.litres || 0), 0);
@@ -274,25 +262,15 @@ export async function renderFinance(ctx) {
           const fd = Object.fromEntries(new FormData(e.target).entries());
           const litres = Number(fd.litres);
           const price = Number(fd.price_per_litre);
-          const payload = {
+          await api.post('/finance/fuel', {
             vehicle_id: fd.vehicle_id,
             trip_id: fd.trip_id || null,
             fuel_type: fd.fuel_type,
             litres,
             price_per_litre: price,
-            total_cost: Math.round(litres * price * 100) / 100,
             odometer_km: fd.odometer_km ? Number(fd.odometer_km) : null,
             station_name: fd.station_name.trim() || null,
             fueled_at: fd.fueled_at,
-            created_by: ctx.user.id,
-          };
-          const { data: ins, error } = await sb.from('fuel_records').insert(payload).select().single();
-          if (error) throw error;
-          await sb.rpc('log_activity', {
-            p_action: 'FUEL_LOGGED',
-            p_entity_type: 'fuel',
-            p_entity_id: ins.id,
-            p_summary: `Logged ${litres} L ${payload.fuel_type} (${money(payload.total_cost)})`,
           });
           notify('Fuel entry saved.');
           ctx.reload();
@@ -309,22 +287,13 @@ export async function renderFinance(ctx) {
         setBusyButton(btn, true, 'Saving...');
         try {
           const fd = Object.fromEntries(new FormData(e.target).entries());
-          const payload = {
+          await api.post('/finance/expenses', {
             vehicle_id: fd.vehicle_id,
             trip_id: fd.trip_id || null,
             category: fd.category,
             amount: Number(fd.amount),
             expense_date: fd.expense_date,
             description: fd.description.trim() || null,
-            created_by: ctx.user.id,
-          };
-          const { data: ins, error } = await sb.from('expense_records').insert(payload).select().single();
-          if (error) throw error;
-          await sb.rpc('log_activity', {
-            p_action: 'EXPENSE_LOGGED',
-            p_entity_type: 'expense',
-            p_entity_id: ins.id,
-            p_summary: `Recorded ${payload.category} expense (${money(payload.amount)})`,
           });
           notify('Operational expense saved.');
           ctx.reload();
@@ -339,10 +308,13 @@ export async function renderFinance(ctx) {
         b.onclick = async () => {
           const ok = await confirmDialog({ title: 'Delete Fuel Record', message: 'Remove this fuel log permanently?', confirmText: 'Delete', danger: true });
           if (!ok) return;
-          const { error } = await sb.from('fuel_records').delete().eq('id', b.dataset.delFuel);
-          if (error) return notify(error.message, 'error');
-          notify('Fuel record deleted.');
-          ctx.reload();
+          try {
+            await api.delete(`/finance/fuel/${b.dataset.delFuel}`);
+            notify('Fuel record deleted.');
+            ctx.reload();
+          } catch (err) {
+            notify(err.message || 'Could not delete fuel record.', 'error');
+          }
         };
       });
 
@@ -350,10 +322,13 @@ export async function renderFinance(ctx) {
         b.onclick = async () => {
           const ok = await confirmDialog({ title: 'Delete Expense Record', message: 'Remove this expense record permanently?', confirmText: 'Delete', danger: true });
           if (!ok) return;
-          const { error } = await sb.from('expense_records').delete().eq('id', b.dataset.delExp);
-          if (error) return notify(error.message, 'error');
-          notify('Expense record deleted.');
-          ctx.reload();
+          try {
+            await api.delete(`/finance/expenses/${b.dataset.delExp}`);
+            notify('Expense record deleted.');
+            ctx.reload();
+          } catch (err) {
+            notify(err.message || 'Could not delete expense record.', 'error');
+          }
         };
       });
     },

@@ -1,9 +1,8 @@
-import { getSupabase, invokeFunction } from '../supabaseClient.js';
+import { api } from '../apiClient.js';
 import { NAV_ITEMS, PERMS, ROLES, canAccessModule } from '../permissions.js';
 import { badge, esc, formatDate, notify, setBusyButton } from '../utils.js';
 
 export async function renderSettings(ctx) {
-  const sb = getSupabase();
   const isManager = PERMS.manageUsers(ctx.role);
   const prefs = ctx.profile?.notification_prefs || {
     license_expiry: true,
@@ -16,21 +15,9 @@ export async function renderSettings(ctx) {
   let userLoadError = '';
   if (isManager) {
     try {
-      const res = await invokeFunction('admin-users', { action: 'list' });
-      managedUsers = res?.users || [];
+      managedUsers = (await api.get('/users')) || [];
     } catch (err) {
-      // Fallback to direct RLS table reads if Edge Function isn't deployed yet
-      try {
-        const [{ data: profiles, error: pErr }, { data: roles, error: rErr }] = await Promise.all([
-          sb.from('profiles').select('id, email, full_name, phone, is_active, created_at').order('created_at', { ascending: false }),
-          sb.from('user_roles').select('user_id, role'),
-        ]);
-        if (pErr || rErr) throw pErr || rErr;
-        const rMap = new Map((roles || []).map((r) => [r.user_id, r.role]));
-        managedUsers = (profiles || []).map((p) => ({ ...p, role: rMap.get(p.id) || 'Dispatcher' }));
-      } catch (innerErr) {
-        userLoadError = err.message || innerErr.message;
-      }
+      userLoadError = err.message || 'Could not load managed user accounts.';
     }
   }
 
@@ -40,10 +27,10 @@ export async function renderSettings(ctx) {
         <div class="panel-head">
           <div>
             <h2>Administrator User &amp; Role Management</h2>
-            <small class="muted">Provision accounts and assign RBAC roles securely via server-side Supabase validation.</small>
+            <small class="muted">Provision accounts and assign RBAC roles securely via Express API &amp; PostgreSQL validation.</small>
           </div>
         </div>
-        ${userLoadError ? `<div class="notice warn">Edge Function notice: ${esc(userLoadError)}</div>` : ''}
+        ${userLoadError ? `<div class="notice warn">User directory notice: ${esc(userLoadError)}</div>` : ''}
 
         <form id="provisionUserForm" class="form-grid" style="margin-bottom:18px;padding:14px;border:1px solid var(--line);border-radius:12px;background:#0d1728">
           <div class="field">
@@ -150,7 +137,7 @@ export async function renderSettings(ctx) {
       <div class="panel">
         <h2>Role &amp; Permission Matrix</h2>
         <div class="notice">
-          Signed in as <b>${esc(ctx.role)}</b>. Permissions are enforced in PostgreSQL Row Level Security (RLS) policies and database RPCs — not just the UI.
+          Signed in as <b>${esc(ctx.role)}</b>. Permissions are enforced in Express RBAC middleware and PostgreSQL functions — not just the UI.
         </div>
         <div class="table-wrap">
           <table class="table" style="min-width:340px">
@@ -189,15 +176,19 @@ export async function renderSettings(ctx) {
           const full_name = formEl.full_name.value.trim();
           const phone = formEl.phone.value.trim() || null;
 
-          const { error } = await sb
-            .from('profiles')
-            .update({ full_name, phone, notification_prefs })
-            .eq('id', ctx.user.id);
-          if (error) throw error;
+          const updated = await api.patch('/settings/profile', {
+            full_name,
+            phone,
+            notification_prefs,
+          });
 
-          ctx.profile.full_name = full_name;
-          ctx.profile.phone = phone;
-          ctx.profile.notification_prefs = notification_prefs;
+          ctx.profile.full_name = updated?.full_name ?? full_name;
+          ctx.profile.phone = updated?.phone ?? phone;
+          ctx.profile.notification_prefs = updated?.notification_prefs ?? notification_prefs;
+          const avatarEl = document.getElementById('avatar');
+          if (avatarEl) {
+            avatarEl.textContent = (ctx.profile.full_name || ctx.profile.email || 'U').trim()[0]?.toUpperCase() || 'U';
+          }
           notify('Profile and notification preferences saved.');
         } catch (err) {
           notify(err.message || 'Could not update profile.', 'error');
@@ -214,8 +205,7 @@ export async function renderSettings(ctx) {
         const btn = document.getElementById('changePassBtn');
         setBusyButton(btn, true, 'Updating...');
         try {
-          const { error } = await sb.auth.updateUser({ password: pw });
-          if (error) throw error;
+          await api.post('/auth/change-password', { new_password: pw });
           e.target.reset();
           notify('Password updated successfully.');
         } catch (err) {
@@ -231,8 +221,7 @@ export async function renderSettings(ctx) {
         setBusyButton(btn, true, 'Provisioning...');
         try {
           const fd = Object.fromEntries(new FormData(e.target).entries());
-          await invokeFunction('admin-users', {
-            action: 'create',
+          await api.post('/users', {
             full_name: fd.full_name.trim(),
             email: fd.email.trim(),
             password: fd.password,
@@ -254,12 +243,7 @@ export async function renderSettings(ctx) {
           const newRole = select?.value;
           setBusyButton(btn, true, 'Saving...');
           try {
-            try {
-              await invokeFunction('admin-users', { action: 'update_role', user_id: uid, role: newRole });
-            } catch {
-              const { error } = await sb.rpc('admin_assign_user_role', { p_target_user_id: uid, p_new_role: newRole });
-              if (error) throw error;
-            }
+            await api.patch(`/users/${uid}/role`, { role: newRole });
             notify(`Updated user role to ${newRole}.`);
             ctx.reload();
           } catch (err) {
@@ -277,16 +261,7 @@ export async function renderSettings(ctx) {
           const select = document.querySelector(`[data-role-select="${uid}"]`);
           const role = select?.value || 'Dispatcher';
           try {
-            try {
-              await invokeFunction('admin-users', { action: 'update_role', user_id: uid, role, is_active: nextActive });
-            } catch {
-              const { error } = await sb.rpc('admin_assign_user_role', {
-                p_target_user_id: uid,
-                p_new_role: role,
-                p_is_active: nextActive,
-              });
-              if (error) throw error;
-            }
+            await api.patch(`/users/${uid}/role`, { role, is_active: nextActive });
             notify(nextActive ? 'User activated.' : 'User deactivated.');
             ctx.reload();
           } catch (err) {

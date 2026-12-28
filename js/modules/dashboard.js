@@ -1,4 +1,4 @@
-import { getSupabase } from '../supabaseClient.js';
+import { api, buildQueryString } from '../apiClient.js';
 import { PERMS } from '../permissions.js';
 import { badge, esc, formatDateTime, notify } from '../utils.js';
 import { renderDoughnutChart } from '../charts.js';
@@ -9,32 +9,24 @@ let typeFilter = '';
 let mapCtrl = null;
 
 export async function renderDashboard(ctx) {
-  const sb = getSupabase();
   const canTelemetry = PERMS.viewTelemetry(ctx.role);
+  const summaryQs = buildQueryString({ region: regionFilter, vehicle_type: typeFilter });
 
-  const [summaryRes, vehiclesRes, logsRes, locsRes] = await Promise.all([
-    sb.rpc('get_dashboard_summary', { p_region: regionFilter || null, p_vehicle_type: typeFilter || null }),
-    sb.from('vehicles').select('id, registration_number, model, vehicle_type, region, status').order('registration_number'),
-    sb.from('activity_logs').select('id, action, entity_type, summary, actor_role, created_at').order('created_at', { ascending: false }).limit(8),
-    canTelemetry
-      ? sb.from('vehicle_locations').select('id, vehicle_id, latitude, longitude, speed_kmh, location_label, is_simulated, recorded_at').order('recorded_at', { ascending: false }).limit(100)
-      : Promise.resolve({ data: [], error: null }),
+  const [s, vehicles, logs, locs] = await Promise.all([
+    api.get(`/dashboard/summary${summaryQs}`),
+    api.get('/vehicles'),
+    api.get('/activity-logs?limit=8'),
+    canTelemetry ? api.get('/locations?limit=100') : Promise.resolve([]),
   ]);
 
-  if (summaryRes.error) throw summaryRes.error;
-  if (vehiclesRes.error) throw vehiclesRes.error;
+  const regions = [...new Set((vehicles || []).map((v) => v.region).filter(Boolean))].sort();
 
-  const s = summaryRes.data || {};
-  const vehicles = vehiclesRes.data || [];
-  const regions = [...new Set(vehicles.map((v) => v.region).filter(Boolean))].sort();
-  const logs = logsRes.data || [];
-
-  const filteredVehicles = vehicles.filter(
+  const filteredVehicles = (vehicles || []).filter(
     (v) => (!regionFilter || v.region === regionFilter) && (!typeFilter || v.vehicle_type === typeFilter),
   );
 
   const latestByVehicle = new Map();
-  for (const loc of locsRes.data || []) {
+  for (const loc of locs || []) {
     if (!latestByVehicle.has(loc.vehicle_id)) {
       latestByVehicle.set(loc.vehicle_id, loc);
     }

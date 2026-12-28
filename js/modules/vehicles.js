@@ -1,6 +1,5 @@
-import { getSupabase } from '../supabaseClient.js';
+import { api } from '../apiClient.js';
 import { PERMS } from '../permissions.js';
-import { findExactHub } from '../geo.js';
 import { badge, closeModal, confirmDialog, esc, formatDate, money, notify, num, openModal, setBusyButton } from '../utils.js';
 
 let searchTerm = '';
@@ -8,17 +7,11 @@ let typeFilter = '';
 let statusFilter = '';
 
 export async function renderVehicles(ctx) {
-  const sb = getSupabase();
   const canEdit = PERMS.editVehicles(ctx.role);
   const canDelete = PERMS.deleteVehicles(ctx.role);
   const canTelemetry = PERMS.viewTelemetry(ctx.role);
 
-  const { data: vehicles, error } = await sb
-    .from('vehicles')
-    .select('*')
-    .order('created_at', { ascending: false });
-
-  if (error) throw error;
+  const vehicles = (await api.get('/vehicles')) || [];
 
   const filterRows = () => {
     const q = searchTerm.trim().toLowerCase();
@@ -124,45 +117,17 @@ export async function renderVehicles(ctx) {
         };
 
         if (v) {
-          const { error: upErr } = await sb.from('vehicles').update(payload).eq('id', v.id);
-          if (upErr) throw upErr;
-          await sb.rpc('log_activity', {
-            p_action: 'VEHICLE_UPDATED',
-            p_entity_type: 'vehicle',
-            p_entity_id: v.id,
-            p_summary: `Updated vehicle ${payload.registration_number}`,
-          });
+          await api.patch(`/vehicles/${v.id}`, payload);
           notify('Vehicle updated.');
         } else {
-          payload.status = 'Available';
-          payload.created_by = ctx.user.id;
-          const { data: inserted, error: inErr } = await sb.from('vehicles').insert(payload).select().single();
-          if (inErr) throw inErr;
-
-          const hub = findExactHub(payload.region);
-          if (hub && canTelemetry) {
-            await sb.rpc('record_simulated_location', {
-              p_vehicle_id: inserted.id,
-              p_latitude: hub.lat,
-              p_longitude: hub.lng,
-              p_speed_kmh: 0,
-              p_label: `${hub.short_name} Base Hub (Simulated)`,
-            });
-          }
-
-          await sb.rpc('log_activity', {
-            p_action: 'VEHICLE_REGISTERED',
-            p_entity_type: 'vehicle',
-            p_entity_id: inserted.id,
-            p_summary: `Registered ${payload.registration_number} (${payload.model})`,
-          });
+          await api.post('/vehicles', payload);
           notify('Vehicle registered successfully.');
         }
         closeModal();
         ctx.reload();
       } catch (err) {
-        if (err.code === '23505') {
-          notify('A vehicle with this registration number already exists.', 'error');
+        if (err.code === 'UNIQUE_VIOLATION' || err.status === 409) {
+          notify(err.message || 'A vehicle with this registration number already exists.', 'error');
         } else {
           notify(err.message || 'Could not save vehicle.', 'error');
         }
@@ -176,17 +141,9 @@ export async function renderVehicles(ctx) {
     openModal(`Vehicle Profile · ${v.registration_number}`, '<div class="empty">Loading maintenance &amp; telemetry history...</div>');
     try {
       const canMaint = ctx.role !== 'Dispatcher';
-      const [maintRes, locRes] = await Promise.all([
-        canMaint
-          ? sb.from('maintenance_records').select('*').eq('vehicle_id', v.id).order('service_date', { ascending: false }).limit(10)
-          : Promise.resolve({ data: [] }),
-        canTelemetry
-          ? sb.from('vehicle_locations').select('*').eq('vehicle_id', v.id).order('recorded_at', { ascending: false }).limit(8)
-          : Promise.resolve({ data: [] }),
-      ]);
-
-      const maints = maintRes.data || [];
-      const locs = locRes.data || [];
+      const details = await api.get(`/vehicles/${v.id}`);
+      const maints = details?.maintenance_history || [];
+      const locs = details?.locations || [];
 
       document.getElementById('modalBody').innerHTML = `
         <div class="grid two-equal" style="margin-bottom:14px">
@@ -261,22 +218,26 @@ export async function renderVehicles(ctx) {
           danger: true,
         });
         if (!ok) return;
-        const { error: err } = await sb.from('vehicles').update({ status: 'Retired', is_active: false }).eq('id', v.id);
-        if (err) return notify(err.message, 'error');
-        await sb.rpc('log_activity', { p_action: 'VEHICLE_RETIRED', p_entity_type: 'vehicle', p_entity_id: v.id, p_summary: `Retired vehicle ${v.registration_number}` });
-        notify('Vehicle retired.');
-        ctx.reload();
+        try {
+          await api.post(`/vehicles/${v.id}/retire`, {});
+          notify('Vehicle retired.');
+          ctx.reload();
+        } catch (err) {
+          notify(err.message || 'Could not retire vehicle.', 'error');
+        }
       };
     });
     document.querySelectorAll('[data-veh-reactivate]').forEach((b) => {
       b.onclick = async () => {
         const v = vehicles.find((x) => x.id === b.dataset.vehReactivate);
         if (!v) return;
-        const { error: err } = await sb.from('vehicles').update({ status: 'Available', is_active: true }).eq('id', v.id);
-        if (err) return notify(err.message, 'error');
-        await sb.rpc('log_activity', { p_action: 'VEHICLE_REACTIVATED', p_entity_type: 'vehicle', p_entity_id: v.id, p_summary: `Reactivated vehicle ${v.registration_number}` });
-        notify('Vehicle restored to Available.');
-        ctx.reload();
+        try {
+          await api.post(`/vehicles/${v.id}/reactivate`, {});
+          notify('Vehicle restored to Available.');
+          ctx.reload();
+        } catch (err) {
+          notify(err.message || 'Could not reactivate vehicle.', 'error');
+        }
       };
     });
     document.querySelectorAll('[data-veh-delete]').forEach((b) => {
@@ -290,13 +251,13 @@ export async function renderVehicles(ctx) {
           danger: true,
         });
         if (!ok) return;
-        const { error: err } = await sb.from('vehicles').delete().eq('id', v.id);
-        if (err) {
-          notify('Vehicle has linked operational records and cannot be deleted. Use Retire instead.', 'error');
-          return;
+        try {
+          await api.delete(`/vehicles/${v.id}`);
+          notify('Vehicle deleted.');
+          ctx.reload();
+        } catch (err) {
+          notify(err.message || 'Vehicle has linked operational records and cannot be deleted. Use Retire instead.', 'error');
         }
-        notify('Vehicle deleted.');
-        ctx.reload();
       };
     });
   };

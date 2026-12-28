@@ -16,14 +16,26 @@ export function num(n, digits = 0) {
   return Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: digits });
 }
 
+export function toDateInputValue(dateStr) {
+  if (!dateStr) return '';
+  const str = String(dateStr).trim();
+  const isoMatch = str.match(/^(\d{4}-\d{2}-\d{2})/);
+  if (isoMatch) return isoMatch[1];
+  const d = new Date(str);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toISOString().slice(0, 10);
+}
+
 export function isExpired(dateStr) {
-  if (!dateStr) return true;
-  return new Date(`${dateStr}T23:59:59`) < new Date();
+  const ymd = toDateInputValue(dateStr);
+  if (!ymd) return true;
+  return new Date(`${ymd}T23:59:59`) < new Date();
 }
 
 export function isExpiringSoon(dateStr, days = 45) {
-  if (!dateStr) return false;
-  const target = new Date(`${dateStr}T23:59:59`);
+  const ymd = toDateInputValue(dateStr);
+  if (!ymd) return false;
+  const target = new Date(`${ymd}T23:59:59`);
   const now = new Date();
   const cutoff = new Date(now.getTime() + days * 86400000);
   return target >= now && target <= cutoff;

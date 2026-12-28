@@ -1,28 +1,15 @@
-import { getSupabase } from '../supabaseClient.js';
+import { api } from '../apiClient.js';
 import { PERMS } from '../permissions.js';
-import { badge, closeModal, confirmDialog, esc, formatDate, isExpired, isExpiringSoon, notify, openModal, setBusyButton, todayISO } from '../utils.js';
+import { badge, closeModal, esc, formatDate, isExpired, isExpiringSoon, notify, openModal, setBusyButton, toDateInputValue, todayISO } from '../utils.js';
 
 let searchTerm = '';
 let statusFilter = '';
 
 export async function renderDrivers(ctx) {
-  const sb = getSupabase();
   const canEdit = PERMS.editDrivers(ctx.role);
   const canSafety = PERMS.manageSafety(ctx.role);
 
-  const [{ data: drivers, error }, { data: safetyCounts }] = await Promise.all([
-    sb.from('drivers').select('*').order('created_at', { ascending: false }),
-    sb.from('driver_safety_records').select('id, driver_id, record_type'),
-  ]);
-
-  if (error) throw error;
-
-  const violationsByDriver = new Map();
-  for (const r of safetyCounts || []) {
-    if (r.record_type === 'Violation' || r.record_type === 'Incident') {
-      violationsByDriver.set(r.driver_id, (violationsByDriver.get(r.driver_id) || 0) + 1);
-    }
-  }
+  const drivers = (await api.get('/drivers')) || [];
 
   const filterRows = () => {
     const q = searchTerm.trim().toLowerCase();
@@ -38,12 +25,13 @@ export async function renderDrivers(ctx) {
       .map((d) => {
         const expired = isExpired(d.license_expiry);
         const soon = !expired && isExpiringSoon(d.license_expiry, 45);
-        const vCount = violationsByDriver.get(d.id) || 0;
+        const vCount = Number(d.violation_count || 0);
+        const expiryDisplay = toDateInputValue(d.license_expiry);
         return `
         <tr>
           <td><b>${esc(d.full_name)}</b><br><small class="muted">${esc(d.license_category)} · ${esc(d.region)}</small></td>
           <td class="mono">${esc(d.license_number)}</td>
-          <td>${esc(d.license_expiry)} ${expired ? badge('Expired') : soon ? badge('Expiring Soon') : ''}</td>
+          <td>${esc(expiryDisplay)} ${expired ? badge('Expired') : soon ? badge('Expiring Soon') : ''}</td>
           <td>${esc(d.phone)}</td>
           <td><b>${Number(d.safety_score).toFixed(0)}%</b><br><small class="muted">${vCount} violation${vCount === 1 ? '' : 's'}</small></td>
           <td>${badge(d.status)}</td>
@@ -76,7 +64,7 @@ export async function renderDrivers(ctx) {
         </div>
         <div class="field">
           <label for="drvExpiry">License Expiry Date *</label>
-          <input id="drvExpiry" name="license_expiry" type="date" required value="${esc(d?.license_expiry || '')}">
+          <input id="drvExpiry" name="license_expiry" type="date" required value="${esc(toDateInputValue(d?.license_expiry))}">
         </div>
         <div class="field">
           <label for="drvPhone">Contact Phone *</label>
@@ -122,32 +110,17 @@ export async function renderDrivers(ctx) {
         };
 
         if (d) {
-          const { error: err } = await sb.from('drivers').update(payload).eq('id', d.id);
-          if (err) throw err;
-          await sb.rpc('log_activity', {
-            p_action: 'DRIVER_UPDATED',
-            p_entity_type: 'driver',
-            p_entity_id: d.id,
-            p_summary: `Updated driver profile for ${payload.full_name}`,
-          });
+          await api.patch(`/drivers/${d.id}`, payload);
           notify('Driver profile updated.');
         } else {
-          payload.created_by = ctx.user.id;
-          const { data: created, error: err } = await sb.from('drivers').insert(payload).select().single();
-          if (err) throw err;
-          await sb.rpc('log_activity', {
-            p_action: 'DRIVER_REGISTERED',
-            p_entity_type: 'driver',
-            p_entity_id: created.id,
-            p_summary: `Registered driver ${payload.full_name} (${payload.license_number})`,
-          });
+          await api.post('/drivers', payload);
           notify('Driver registered successfully.');
         }
         closeModal();
         ctx.reload();
       } catch (err) {
-        if (err.code === '23505') {
-          notify('A driver with this license number already exists.', 'error');
+        if (err.code === 'UNIQUE_VIOLATION' || err.status === 409) {
+          notify(err.message || 'A driver with this license number already exists.', 'error');
         } else {
           notify(err.message || 'Could not save driver.', 'error');
         }
@@ -160,22 +133,16 @@ export async function renderDrivers(ctx) {
   const openSafetyProfile = async (d) => {
     openModal(`Safety & Trip Profile · ${d.full_name}`, '<div class="empty">Loading safety logs and trip history...</div>');
     try {
-      const [safetyRes, tripsRes] = await Promise.all([
-        sb.from('driver_safety_records').select('*').eq('driver_id', d.id).order('occurred_at', { ascending: false }),
-        sb.from('trips').select('id, trip_code, source, destination, planned_distance_km, scheduled_date, status, vehicle:vehicles(registration_number)').eq('driver_id', d.id).order('scheduled_date', { ascending: false }).limit(12),
-      ]);
-      if (safetyRes.error) throw safetyRes.error;
-      if (tripsRes.error) throw tripsRes.error;
-
-      const records = safetyRes.data || [];
-      const trips = tripsRes.data || [];
+      const details = await api.get(`/drivers/${d.id}`);
+      const records = details?.safety_records || [];
+      const trips = details?.trips || [];
 
       document.getElementById('modalBody').innerHTML = `
         <div class="grid two-equal" style="margin-bottom:14px">
           <div class="list-item">
             <div class="split"><b>${esc(d.full_name)}</b>${badge(d.status)}</div>
             <small>License: <span class="mono">${esc(d.license_number)}</span> (${esc(d.license_category)})</small>
-            <small>Expiry: ${esc(d.license_expiry)} ${isExpired(d.license_expiry) ? badge('Expired') : ''}</small>
+            <small>Expiry: ${esc(toDateInputValue(d.license_expiry))} ${isExpired(d.license_expiry) ? badge('Expired') : ''}</small>
           </div>
           <div class="list-item">
             <div class="kpi-label">Current Safety Score</div>
@@ -248,7 +215,7 @@ export async function renderDrivers(ctx) {
           ${trips.map((t) => `
             <div class="list-item">
               <div class="split"><b>${esc(t.trip_code)}: ${esc(t.source)} → ${esc(t.destination)}</b>${badge(t.status)}</div>
-              <small>${esc(t.vehicle?.registration_number || '')} · ${t.planned_distance_km} km · ${formatDate(t.scheduled_date)}</small>
+              <small>${esc(t.vehicle_registration || t.vehicle?.registration_number || '')} · ${t.planned_distance_km} km · ${formatDate(t.scheduled_date)}</small>
             </div>
           `).join('') || '<div class="empty" style="padding:14px">No trips assigned to this driver yet.</div>'}
         </div>
@@ -266,16 +233,14 @@ export async function renderDrivers(ctx) {
         setBusyButton(btn, true, 'Saving...');
         try {
           const fd = Object.fromEntries(new FormData(e.target).entries());
-          const { error: rpcErr } = await sb.rpc('record_driver_safety_event', {
-            p_driver_id: d.id,
-            p_record_type: fd.record_type,
-            p_severity: fd.severity,
-            p_title: fd.title.trim(),
-            p_description: fd.description.trim() || null,
-            p_score_delta: Number(fd.score_delta),
-            p_occurred_at: fd.occurred_at,
+          await api.post(`/drivers/${d.id}/safety-records`, {
+            record_type: fd.record_type,
+            severity: fd.severity,
+            title: fd.title.trim(),
+            description: fd.description.trim() || null,
+            score_delta: Number(fd.score_delta),
+            occurred_at: fd.occurred_at,
           });
-          if (rpcErr) throw rpcErr;
           notify('Safety event recorded and driver score updated.');
           closeModal();
           ctx.reload();
