@@ -1,23 +1,16 @@
-import { getSupabase } from '../supabaseClient.js';
+import { api } from '../apiClient.js';
 import { PERMS } from '../permissions.js';
-import { badge, closeModal, esc, formatDate, money, notify, openModal, setBusyButton, todayISO } from '../utils.js';
+import { badge, closeModal, esc, formatDate, money, notify, openModal, setBusyButton, toDateInputValue, todayISO } from '../utils.js';
 
 let maintFilter = 'all';
 
 export async function renderMaintenance(ctx) {
-  const sb = getSupabase();
   const canManage = PERMS.manageMaintenance(ctx.role);
 
-  const [vehiclesRes, maintRes] = await Promise.all([
-    sb.from('vehicles').select('id, registration_number, model, status').order('registration_number'),
-    sb.from('maintenance_records').select('*, vehicle:vehicles(registration_number, model, status)').order('service_date', { ascending: false }).limit(100),
+  const [vehicles, records] = await Promise.all([
+    api.get('/vehicles'),
+    api.get('/maintenance?limit=100'),
   ]);
-
-  if (vehiclesRes.error) throw vehiclesRes.error;
-  if (maintRes.error) throw maintRes.error;
-
-  const vehicles = vehiclesRes.data || [];
-  const records = maintRes.data || [];
   const eligibleVehicles = vehicles.filter((v) => !['Retired', 'On Trip'].includes(v.status));
 
   const filtered = () => records.filter((m) => maintFilter === 'all' || m.status === maintFilter);
@@ -56,7 +49,7 @@ export async function renderMaintenance(ctx) {
         </div>
         <div class="field">
           <label for="cmDate">Completion Date *</label>
-          <input id="cmDate" name="completion_date" type="date" min="${m.service_date}" required value="${todayISO()}">
+          <input id="cmDate" name="completion_date" type="date" min="${esc(toDateInputValue(m.service_date))}" required value="${todayISO()}">
         </div>
         <div class="field wide">
           <label for="cmNotes">Technician Notes</label>
@@ -76,13 +69,11 @@ export async function renderMaintenance(ctx) {
       setBusyButton(btn, true, 'Completing...');
       try {
         const fd = Object.fromEntries(new FormData(e.target).entries());
-        const { error } = await sb.rpc('complete_maintenance', {
-          p_maintenance_id: m.id,
-          p_final_cost: Number(fd.cost),
-          p_completion_date: fd.completion_date,
-          p_notes: fd.notes.trim() || null,
+        await api.post(`/maintenance/${m.id}/complete`, {
+          cost: Number(fd.cost),
+          completion_date: fd.completion_date,
+          notes: fd.notes.trim() || null,
         });
-        if (error) throw error;
         notify('Maintenance completed and vehicle restored to Available.');
         closeModal();
         ctx.reload();
@@ -182,15 +173,14 @@ export async function renderMaintenance(ctx) {
         try {
           const fd = Object.fromEntries(new FormData(e.target).entries());
           if (!fd.vehicle_id) throw new Error('Select a valid vehicle.');
-          const { error } = await sb.rpc('start_maintenance', {
-            p_vehicle_id: fd.vehicle_id,
-            p_category: fd.category,
-            p_issue_description: fd.issue_description.trim(),
-            p_cost: Number(fd.cost),
-            p_service_date: fd.service_date,
-            p_vendor_name: fd.vendor_name.trim() || null,
+          await api.post('/maintenance/start', {
+            vehicle_id: fd.vehicle_id,
+            category: fd.category,
+            issue_description: fd.issue_description.trim(),
+            cost: Number(fd.cost),
+            service_date: fd.service_date,
+            vendor_name: fd.vendor_name.trim() || null,
           });
-          if (error) throw error;
           notify('Maintenance started; vehicle moved to In Shop.');
           ctx.reload();
         } catch (err) {

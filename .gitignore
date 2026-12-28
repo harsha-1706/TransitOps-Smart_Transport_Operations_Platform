@@ -5,6 +5,9 @@ dist/
 .env.*.local
 js/env.js
 supabase/.temp/
+backups/
+*.dump
+*.bak
 .vercel/
 *.log
 .DS_Store

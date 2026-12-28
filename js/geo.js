@@ -1,4 +1,4 @@
-import { invokeFunction } from './supabaseClient.js';
+import { api } from './apiClient.js';
 
 // Curated Indian cities & logistics hubs for instant lookup + offline fallback
 export const INDIAN_HUBS = [
@@ -63,7 +63,7 @@ export async function geocodeLocation(query) {
   const localMatches = matchLocalHub(q);
 
   try {
-    const res = await invokeFunction('geo-route', { action: 'geocode', query: q });
+    const res = await api.post('/geo/geocode', { query: q });
     const remote = Array.isArray(res?.results) ? res.results : [];
     const seen = new Set(remote.map((r) => r.short_name.toLowerCase()));
     return [...remote, ...localMatches.filter((m) => !seen.has(m.short_name.toLowerCase()))].slice(0, 6);
@@ -88,7 +88,7 @@ export async function fetchEstimatedRoute(from, to) {
     return null;
   }
   try {
-    const res = await invokeFunction('geo-route', { action: 'route', from, to });
+    const res = await api.post('/geo/route', { from, to });
     if (res?.geometry) {
       return {
         distance_km: res.distance_km,

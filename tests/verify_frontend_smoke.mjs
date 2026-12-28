@@ -19,6 +19,7 @@ function collectJs(dir) {
 }
 collectJs(path.join(rootDir, 'js'));
 collectJs(path.join(rootDir, 'scripts'));
+collectJs(path.join(rootDir, 'api'));
 
 for (const file of jsFiles) {
   execSync(`node --check "${file}"`, { stdio: 'pipe' });
@@ -32,22 +33,27 @@ const distDir = path.join(rootDir, 'dist');
 assert.ok(fs.existsSync(path.join(distDir, 'index.html')), 'dist/index.html missing');
 assert.ok(fs.existsSync(path.join(distDir, 'css', 'styles.css')), 'dist/css/styles.css missing');
 assert.ok(fs.existsSync(path.join(distDir, 'js', 'app.js')), 'dist/js/app.js missing');
+assert.ok(fs.existsSync(path.join(distDir, 'js', 'apiClient.js')), 'dist/js/apiClient.js missing');
 assert.ok(fs.existsSync(path.join(distDir, 'js', 'env.js')), 'dist/js/env.js missing');
 
-console.log('3. Scanning dist/ for accidental secret leakage...');
-function scanNoSecrets(dir) {
+console.log('3. Scanning dist/ for secret leakage and removed Supabase runtime deps...');
+function scanDist(dir) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) scanNoSecrets(full);
+    if (entry.isDirectory()) scanDist(full);
     else if (/\.(html|js|css|json)$/i.test(entry.name)) {
       const text = fs.readFileSync(full, 'utf8');
       assert.ok(!text.includes('sb_secret_'), `Found sb_secret_ in ${full}`);
       assert.ok(!text.includes('SUPABASE_SERVICE_ROLE_KEY'), `Found SUPABASE_SERVICE_ROLE_KEY in ${full}`);
+      assert.ok(!text.includes('JWT_SECRET'), `Found JWT_SECRET in ${full}`);
+      assert.ok(!text.includes('postgresql://'), `Found postgresql:// in ${full}`);
+      assert.ok(!text.includes('@supabase/supabase-js'), `Found @supabase/supabase-js CDN reference in ${full}`);
+      assert.ok(!text.includes('supabaseClient'), `Found supabaseClient reference in ${full}`);
     }
   }
 }
-scanNoSecrets(distDir);
-console.log('   PASS: No secrets present in dist/ bundle.');
+scanDist(distDir);
+console.log('   PASS: No secrets or active Supabase SDK dependencies present in dist/ bundle.');
 
 console.log('4. Verifying RBAC permission matrix definitions...');
 const perms = await import('../js/permissions.js');
@@ -58,7 +64,7 @@ assert.ok(perms.canAccessModule('Dispatcher', 'trips'));
 assert.ok(!perms.canAccessModule('Dispatcher', 'maintenance'));
 assert.ok(perms.canAccessModule('Financial Analyst', 'reports'));
 assert.ok(!perms.canAccessModule('Financial Analyst', 'drivers'));
-console.log('   PASS: Frontend RBAC permissions match Phase 4 specification.');
+console.log('   PASS: Frontend RBAC permissions match Phase 5 specification.');
 
 console.log('5. Verifying static server serves index.html and modules over HTTP...');
 const server = http.createServer((req, res) => {
@@ -81,5 +87,6 @@ const html = await indexRes.text();
 assert.ok(html.includes('TransitOps'), 'index.html missing TransitOps branding');
 assert.ok(html.includes('leaflet'), 'index.html missing Leaflet');
 assert.ok(html.includes('chart.js'), 'index.html missing Chart.js');
+assert.ok(!html.includes('@supabase/supabase-js'), 'index.html still includes Supabase SDK');
 server.close();
 console.log('   PASS: HTTP serving verified.\nALL FRONTEND SMOKE CHECKS PASSED.');

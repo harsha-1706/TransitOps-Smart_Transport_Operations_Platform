@@ -1,12 +1,15 @@
 export function getEnv() {
-  const env = window.__TRANSITOPS_ENV__ || {};
-  return {
-    supabaseUrl: String(env.SUPABASE_URL || '').trim(),
-    supabaseAnonKey: String(env.SUPABASE_ANON_KEY || '').trim(),
-  };
+  const env = (typeof window !== 'undefined' && window.__TRANSITOPS_ENV__) || {};
+  const rawBase = String(env.API_BASE_URL || '/api/v1').trim();
+  const apiBaseUrl = rawBase.replace(/\/+$/, '') || '/api/v1';
+  return { apiBaseUrl };
+}
+
+export function getApiBaseUrl() {
+  return getEnv().apiBaseUrl;
 }
 
 export function isConfigured() {
-  const { supabaseUrl, supabaseAnonKey } = getEnv();
-  return Boolean(supabaseUrl && supabaseAnonKey && supabaseUrl.startsWith('https://'));
+  const { apiBaseUrl } = getEnv();
+  return Boolean(apiBaseUrl);
 }

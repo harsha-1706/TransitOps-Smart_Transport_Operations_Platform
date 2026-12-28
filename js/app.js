@@ -1,9 +1,14 @@
 import { isConfigured } from './config.js';
-import { getSupabase } from './supabaseClient.js';
+import { api, clearCsrfToken, setUnauthorizedHandler } from './apiClient.js';
 import { NAV_ITEMS, canAccessModule } from './permissions.js';
 import { destroyAllCharts } from './charts.js';
 import { badge, esc, formatDateTime, notify, setLoading } from './utils.js';
-import { bindAuthUI, fetchSessionContext } from './modules/auth.js';
+import {
+  bindAuthUI,
+  extractResetTokenFromLocation,
+  fetchSessionContext,
+  logoutUser,
+} from './modules/auth.js';
 import { renderDashboard } from './modules/dashboard.js';
 import { renderVehicles } from './modules/vehicles.js';
 import { renderDrivers } from './modules/drivers.js';
@@ -29,7 +34,7 @@ let currentView = 'dashboard';
 let currentUnmount = null;
 let authControls = null;
 
-function showAuthView(mode = 'login') {
+function showAuthView(mode = 'login', options = {}) {
   if (currentUnmount) {
     currentUnmount();
     currentUnmount = null;
@@ -37,7 +42,7 @@ function showAuthView(mode = 'login') {
   destroyAllCharts();
   document.getElementById('appShell').classList.add('hidden');
   document.getElementById('authShell').classList.remove('hidden');
-  authControls?.switchMode(mode);
+  authControls?.switchMode(mode, options);
 }
 
 function showAppShell() {
@@ -74,15 +79,8 @@ function renderSidebarNav() {
 
 async function refreshNotifications() {
   try {
-    const sb = getSupabase();
-    const { data, error } = await sb
-      .from('notifications')
-      .select('id, severity, title, message, is_read, created_at')
-      .order('created_at', { ascending: false })
-      .limit(15);
-    if (error) return;
-
-    const list = data || [];
+    const data = await api.get('/notifications?limit=15');
+    const list = Array.isArray(data) ? data : [];
     const unreadCount = list.filter((n) => !n.is_read).length;
     const badgeEl = document.getElementById('notifBadge');
     badgeEl.textContent = String(unreadCount);
@@ -193,8 +191,7 @@ function bindShellEvents() {
   document.getElementById('sidebarBackdrop')?.addEventListener('click', closeMobileDrawer);
 
   document.getElementById('logoutBtn')?.addEventListener('click', async () => {
-    const sb = getSupabase();
-    await sb.auth.signOut();
+    await logoutUser();
     sessionCtx = null;
     window.location.hash = '';
     showAuthView('login');
@@ -216,9 +213,12 @@ function bindShellEvents() {
   });
 
   document.getElementById('markAllReadBtn')?.addEventListener('click', async () => {
-    const sb = getSupabase();
-    await sb.from('notifications').update({ is_read: true }).eq('is_read', false);
-    refreshNotifications();
+    try {
+      await api.patch('/notifications/read-all');
+      refreshNotifications();
+    } catch (err) {
+      notify(err.message || 'Could not update notifications.', 'error');
+    }
   });
 
   window.addEventListener('hashchange', () => {
@@ -236,22 +236,24 @@ async function bootstrap() {
   });
   bindShellEvents();
 
+  setUnauthorizedHandler((err) => {
+    sessionCtx = null;
+    clearCsrfToken();
+    window.location.hash = '';
+    showAuthView('login');
+    authControls?.setError(err?.message || 'Your session has expired. Please sign in again.');
+  });
+
   if (!isConfigured()) {
-    authControls.setError(
-      'Application configuration missing: SUPABASE_URL and SUPABASE_ANON_KEY must be injected via build.',
-    );
+    authControls.setError('Application configuration missing: API_BASE_URL is not configured.');
     return;
   }
 
-  const sb = getSupabase();
-  sb.auth.onAuthStateChange((event) => {
-    if (event === 'PASSWORD_RECOVERY') {
-      showAuthView('recovery');
-    } else if (event === 'SIGNED_OUT') {
-      sessionCtx = null;
-      showAuthView('login');
-    }
-  });
+  const resetToken = extractResetTokenFromLocation();
+  if (resetToken) {
+    showAuthView('recovery', { token: resetToken });
+    return;
+  }
 
   await hydrateAuthenticatedSession();
 }

@@ -1,37 +1,71 @@
-import { getSupabase } from '../supabaseClient.js';
+import { ApiError, api, clearCsrfToken } from '../apiClient.js';
 import { setBusyButton } from '../utils.js';
 
-export async function fetchSessionContext() {
-  const sb = getSupabase();
-  const { data: { session }, error: sessErr } = await sb.auth.getSession();
-  if (sessErr || !session?.user) return null;
-
-  const user = session.user;
-  const [{ data: profile, error: profErr }, { data: roleRow, error: roleErr }] = await Promise.all([
-    sb.from('profiles').select('id, email, full_name, phone, notification_prefs, is_active').eq('id', user.id).maybeSingle(),
-    sb.from('user_roles').select('role').eq('user_id', user.id).maybeSingle(),
-  ]);
-
-  if (profErr) throw profErr;
-  if (roleErr) throw roleErr;
-
-  if (profile && profile.is_active === false) {
-    await sb.auth.signOut();
-    throw new Error('Your TransitOps account has been deactivated. Contact a Fleet Manager.');
+export function extractResetTokenFromLocation() {
+  if (typeof window === 'undefined') return '';
+  const hash = String(window.location.hash || '');
+  const hashMatch = hash.match(/reset-token=([^&]+)/i);
+  if (hashMatch && hashMatch[1]) {
+    const token = decodeURIComponent(hashMatch[1]).trim();
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    return token;
   }
+  const searchParams = new URLSearchParams(window.location.search);
+  const qToken = searchParams.get('reset-token') || searchParams.get('token') || '';
+  if (qToken) {
+    searchParams.delete('reset-token');
+    searchParams.delete('token');
+    const remaining = searchParams.toString();
+    window.history.replaceState(null, '', window.location.pathname + (remaining ? `?${remaining}` : ''));
+    return qToken.trim();
+  }
+  return '';
+}
 
-  return {
-    user,
-    profile: profile || {
-      id: user.id,
-      email: user.email,
-      full_name: user.user_metadata?.full_name || user.email?.split('@')[0] || 'User',
-      phone: '',
-      notification_prefs: { license_expiry: true, maintenance_alerts: true, trip_updates: true, email_digest: false },
-      is_active: true,
-    },
-    role: roleRow?.role || 'Dispatcher',
-  };
+export async function fetchSessionContext() {
+  try {
+    const data = await api.get('/auth/me', { suppressAuthHandler: true });
+    if (!data?.user) return null;
+
+    if (data.profile && data.profile.is_active === false) {
+      await logoutUser();
+      throw new Error('Your TransitOps account has been deactivated. Contact a Fleet Manager.');
+    }
+
+    return {
+      user: data.user,
+      profile: data.profile || {
+        id: data.user.id,
+        email: data.user.email,
+        full_name: data.user.email?.split('@')[0] || 'User',
+        phone: '',
+        notification_prefs: {
+          license_expiry: true,
+          maintenance_alerts: true,
+          trip_updates: true,
+          email_digest: false,
+        },
+        is_active: true,
+      },
+      role: data.role || 'Dispatcher',
+    };
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) {
+      clearCsrfToken();
+      return null;
+    }
+    throw err;
+  }
+}
+
+export async function logoutUser() {
+  try {
+    await api.post('/auth/logout', {}, { suppressAuthHandler: true });
+  } catch {
+    // Always clear local CSRF state even if session is already expired
+  } finally {
+    clearCsrfToken();
+  }
 }
 
 export function bindAuthUI({ onAuthenticated }) {
@@ -40,8 +74,12 @@ export function bindAuthUI({ onAuthenticated }) {
   const signupForm = document.getElementById('signupForm');
   const resetForm = document.getElementById('resetForm');
   const recoveryForm = document.getElementById('recoveryForm');
+  const recoveryTokenField = document.getElementById('recoveryTokenField');
+  const recoveryTokenInput = document.getElementById('recoveryToken');
   const errEl = document.getElementById('authError');
   const msgEl = document.getElementById('authMessage');
+
+  let capturedResetToken = '';
 
   const clearFeedback = () => {
     errEl.textContent = '';
@@ -60,7 +98,7 @@ export function bindAuthUI({ onAuthenticated }) {
     msgEl.classList.remove('hidden');
   };
 
-  const switchMode = (mode) => {
+  const switchMode = (mode, options = {}) => {
     clearFeedback();
     document.querySelectorAll('.auth-tab').forEach((t) => {
       t.classList.toggle('active', t.dataset.authMode === mode);
@@ -70,6 +108,13 @@ export function bindAuthUI({ onAuthenticated }) {
     resetForm.classList.toggle('hidden', mode !== 'reset');
     recoveryForm.classList.toggle('hidden', mode !== 'recovery');
     authTabs.classList.toggle('hidden', mode === 'recovery');
+
+    if (mode === 'recovery') {
+      const token = options.token || capturedResetToken || '';
+      capturedResetToken = token;
+      if (recoveryTokenInput) recoveryTokenInput.value = token;
+      if (recoveryTokenField) recoveryTokenField.classList.toggle('hidden', Boolean(token));
+    }
   };
 
   document.querySelectorAll('.auth-tab').forEach((btn) => {
@@ -84,9 +129,8 @@ export function bindAuthUI({ onAuthenticated }) {
     try {
       const email = document.getElementById('loginEmail').value.trim();
       const password = document.getElementById('loginPassword').value;
-      const sb = getSupabase();
-      const { error } = await sb.auth.signInWithPassword({ email, password });
-      if (error) throw error;
+      await api.post('/auth/login', { email, password }, { suppressAuthHandler: true });
+      document.getElementById('loginPassword').value = '';
       await onAuthenticated();
     } catch (err) {
       setError(err.message || 'Unable to sign in.');
@@ -104,24 +148,13 @@ export function bindAuthUI({ onAuthenticated }) {
       const fullName = document.getElementById('signupName').value.trim();
       const email = document.getElementById('signupEmail').value.trim();
       const password = document.getElementById('signupPassword').value;
-      const sb = getSupabase();
-      const { data, error } = await sb.auth.signUp({
-        email,
-        password,
-        options: {
-          data: { full_name: fullName },
-          emailRedirectTo: window.location.origin + window.location.pathname,
-        },
-      });
-      if (error) throw error;
-      if (data?.session) {
-        await onAuthenticated();
-      } else {
-        setMessage('Account created! Please check your email to verify your address, then sign in.');
-        switchMode('login');
-        document.getElementById('loginEmail').value = email;
-        setMessage('Account created! Confirm your email if required by your workspace, then sign in.');
-      }
+      await api.post(
+        '/auth/signup',
+        { full_name: fullName, email, password },
+        { suppressAuthHandler: true },
+      );
+      document.getElementById('signupPassword').value = '';
+      await onAuthenticated();
     } catch (err) {
       setError(err.message || 'Registration failed.');
     } finally {
@@ -133,17 +166,13 @@ export function bindAuthUI({ onAuthenticated }) {
     e.preventDefault();
     clearFeedback();
     const btn = document.getElementById('resetSubmit');
-    setBusyButton(btn, true, 'Sending link...');
+    setBusyButton(btn, true, 'Sending request...');
     try {
       const email = document.getElementById('resetEmail').value.trim();
-      const sb = getSupabase();
-      const { error } = await sb.auth.resetPasswordForEmail(email, {
-        redirectTo: window.location.origin + window.location.pathname,
-      });
-      if (error) throw error;
-      setMessage('Password reset instructions have been sent to your email.');
+      const res = await api.post('/auth/forgot-password', { email }, { suppressAuthHandler: true });
+      setMessage(res?.message || 'Password reset instructions have been sent to your email.');
     } catch (err) {
-      setError(err.message || 'Could not send reset email.');
+      setError(err.message || 'Could not initiate password reset.');
     } finally {
       setBusyButton(btn, false);
     }
@@ -153,19 +182,27 @@ export function bindAuthUI({ onAuthenticated }) {
     e.preventDefault();
     clearFeedback();
     const btn = document.getElementById('recoverySubmit');
+    const token = (recoveryTokenInput?.value || capturedResetToken || '').trim();
     const pw = document.getElementById('recoveryPassword').value;
     const confirm = document.getElementById('recoveryConfirm').value;
+
+    if (!token) {
+      setError('A valid password reset token is required.');
+      return;
+    }
     if (pw !== confirm) {
       setError('Passwords do not match.');
       return;
     }
     setBusyButton(btn, true, 'Updating...');
     try {
-      const sb = getSupabase();
-      const { error } = await sb.auth.updateUser({ password: pw });
-      if (error) throw error;
-      setMessage('Password updated successfully! Loading workspace...');
-      await onAuthenticated();
+      await api.post('/auth/reset-password', { token, new_password: pw }, { suppressAuthHandler: true });
+      capturedResetToken = '';
+      if (recoveryTokenInput) recoveryTokenInput.value = '';
+      document.getElementById('recoveryPassword').value = '';
+      document.getElementById('recoveryConfirm').value = '';
+      switchMode('login');
+      setMessage('Password updated successfully! Please sign in with your new password.');
     } catch (err) {
       setError(err.message || 'Failed to update password.');
     } finally {
